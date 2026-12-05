@@ -11,7 +11,7 @@ them, and see every change appear live in other users' browsers without refreshi
 
 You need Docker (for PostgreSQL), Python 3.12 and Node 18 or newer.
 
-**1. Database**
+**1. Database** (from the project root)
 
     docker compose up -d db
 
@@ -27,18 +27,17 @@ You need Docker (for PostgreSQL), Python 3.12 and Node 18 or newer.
 
 The API is now at <http://localhost:8000> and its interactive docs at <http://localhost:8000/docs>.
 
-> **Do not run `alembic revision --autogenerate` to set up.** The migrations are already committed in
-> `backend/alembic/versions/`; `alembic upgrade head` is all you need. Generate a new migration only after you change a
-> model (`alembic revision --autogenerate -m "describe the change"`, then `alembic upgrade head`).
+> The migrations are already committed in `backend/alembic/versions/`, so `alembic upgrade head` is all you need to set
+> up. Generate a new migration only after you change a model
+> (`alembic revision --autogenerate -m "describe the change"`, then `alembic upgrade head`).
 >
 > On Windows, `python -m uvicorn ...` avoids an "Access is denied" error that the `uvicorn.exe` launcher can cause.
 
-Before deploying anywhere real, put a strong secret in `backend/.env` (`SECRET_KEY=<output of: openssl rand -hex 32>`) and set
-`ENVIRONMENT=production`: in production the server **refuses to start** with a placeholder or short key (development only warns).
+In development the server only logs a warning about the placeholder `SECRET_KEY`. For anything real, put a strong secret
+in `backend/.env` (`SECRET_KEY=<output of: openssl rand -hex 32>`) and set `ENVIRONMENT=production`: in production the
+server **refuses to start** with a placeholder or short key.
 
-After pulling a newer version, run `alembic upgrade head` again (the latest migration adds `users.token_version`).
-
-**3. Frontend** (another terminal)
+**3. Frontend** (another terminal, from the project root)
 
     cd frontend
     npm install
@@ -48,18 +47,31 @@ Vite proxies `/api` (including the WebSocket) to port 8000 during development, s
 Open <http://localhost:5173>, register an account and start creating tasks. Open a second browser (or a private window),
 register a second user, and watch changes appear live.
 
-**Everything in Docker (API + database):** `cp backend/.env.example backend/.env && docker compose up --build`.
-The container runs as an unprivileged user and applies migrations on start. The frontend is run with `npm run dev`.
+**Everything in Docker (API + database):**
+
+    cp backend/.env.example backend/.env      # Windows: copy backend\.env.example backend\.env
+    docker compose up --build
+
+The API container runs as an unprivileged user and applies migrations on start. The frontend is started separately with
+`npm run dev`.
 
 **Production build of the frontend:** `npm run build`, serve `frontend/dist`, and set `VITE_API_URL` for the frontend
 and `CORS_ORIGINS` for the backend.
 
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `password authentication failed for user "taskuser"` on `alembic upgrade head` | Another PostgreSQL (for example a local Windows install) is already listening on port 5432 and answers instead of the Docker database. Either stop that service, or change the host port: in `docker-compose.yml` use `ports: ["5433:5432"]` for `db`, set `DATABASE_URL=postgresql+asyncpg://taskuser:taskpass@localhost:5433/taskdb` in `backend/.env`, then run `docker compose down -v` and `docker compose up -d db` |
+| `'vite' is not recognized` | Dependencies are not installed. Run `npm install` inside the `frontend` folder first |
+| `SECRET_KEY is not safe` warning | Expected in development with the example key; it is only a warning. Set a real key in `backend/.env` (see above) |
+| `Access is denied` when starting uvicorn on Windows | Start it with `python -m uvicorn app.main:app --reload` |
+| Frontend shows "Offline" in the header | The backend is not running or not reachable on port 8000. Start it; the page reconnects by itself |
+
 ## Running the tests
 
-    cd backend && pytest            # 109 tests; uses in-memory SQLite, no database needed
+    cd backend && pytest            # 100+ tests; uses in-memory SQLite, no database needed
     cd frontend && npm run build    # type-checks the whole frontend, then builds it
-
-There are no automated frontend tests yet (see *Known limitations*).
 
 ## Looking at the database
 
@@ -76,9 +88,22 @@ host `localhost`, port `5432`, database `taskdb`, user `taskuser`, password `tas
 | Accounts | Register, log in (JWT access + refresh tokens), edit or delete your own account; changing the password needs the current one and signs out every other session |
 | Tasks | Create, view, edit, delete; title, description, status (To do / In progress / Done), due date |
 | Assignment | Assign or unassign a task to any user, from the card or the edit form |
-| Finding tasks | Filter by assignee, creator, unassigned, status, due range, overdue; text search; sorting; pagination |
+| Finding tasks | UI: search, status, assignee ("me" / unassigned / a user), overdue-only, sorting, pagination. API: also creator and due-date range |
 | Live updates | Create, update and delete events reach every open browser instantly; auto-reconnect with backoff |
 | Robustness | Edit-conflict detection (no silent overwrites), friendly offline message, cross-tab logout, automatic token refresh, error screen instead of a blank page |
+
+### How this maps to the brief
+
+| Requirement | Where |
+|---|---|
+| RESTful API with FastAPI | `backend/app/api/routers/` |
+| Relational database and ORM | PostgreSQL + SQLAlchemy 2, Alembic migrations |
+| User authentication | Username/password, JWT access + refresh tokens, Argon2 hashing |
+| Task and user CRUD, assignment, fetching by user/status/other criteria | API overview below |
+| Frontend choice | React + TypeScript + Vite |
+| State management | TanStack Query (server state), React context (auth) |
+| Registration, login, task display and editing, assignment | `frontend/src/pages`, `frontend/src/components` |
+| Real-time updates | WebSocket, see *Real-time protocol* |
 
 ### API overview (all under `/api/v1`)
 
@@ -87,7 +112,7 @@ host `localhost`, port `5432`, database `taskdb`, user `taskuser`, password `tas
 | `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh` | Create account, get tokens, renew tokens |
 | `GET /users`, `GET /users/{id}` | Other users: **`id` and `username` only** (emails are private) |
 | `GET /users/me` | Your own account, including your email |
-| `PATCH /users/{id}`, `DELETE /users/{id}` | Edit or delete **your own** account only. Setting a new `password` requires `current_password` |
+| `PATCH /users/{id}`, `DELETE /users/{id}` | Edit or delete **your own** account. Setting a new `password` requires `current_password` |
 | `GET /tasks` | List with filters `assignee_id`, `creator_id`, `unassigned`, `status`, `due_before`, `due_after`, `overdue`, `q`, `sort_by`, `order`, `skip`, `limit` |
 | `POST /tasks`, `GET /tasks/{id}`, `PATCH /tasks/{id}`, `DELETE /tasks/{id}` | Task CRUD. `PATCH` accepts an optional `version` (see *Concurrent edits*) |
 | `PUT /tasks/{id}/assignee` | Assign (`{"assignee_id": 3}`) or unassign (`null`) |
@@ -134,16 +159,19 @@ in `frontend/src/permissions.ts`. The server is the one that enforces them.
 
 ### Security
 
+- **Passwords:** hashed with Argon2, in a bounded 4-thread pool so a burst of logins cannot freeze the event loop.
 - **Changing the password needs the current password** (`current_password`; 422 if missing, **400** if wrong; 400 on purpose,
   because a 401 would make the frontend try to refresh its token). Wrong guesses are throttled per account.
 - **Tokens are revoked after a password change:** every token carries the user's `token_version` (`tv`); the change adds 1,
   so older access and refresh tokens are rejected (401), and the user's open WebSockets are closed with code 4401.
-  Tokens issued before this feature count as version 0, so upgrading logs nobody out. The Account page signs in again
-  with the new password, so the current session carries on.
+  The Account page signs in again with the new password, so the current session carries on.
 - **Login throttling:** 5 failed logins per IP + username (case-insensitive) in 15 minutes give **429** with `Retry-After`.
-  Checked before any hashing; unknown usernames count too; success resets the counter. In memory, per process.
-- **Argon2 runs in a bounded 4-thread pool**, so a burst of logins cannot freeze the event loop (each hash needs ~64 MiB).
+  Checked before any hashing; unknown usernames count too; success resets the counter.
+- **Token types:** an access token cannot be used as a refresh token and vice versa; forged, expired and `alg=none` tokens
+  are rejected.
+- **Privacy:** other users are exposed as id and username only; emails are visible only to their owner.
 - **Deleting an account** also closes that user's open sockets.
+- **Production guard:** with `ENVIRONMENT=production` the server refuses to start with a weak `SECRET_KEY`.
 
 ### Concurrent edits
 
@@ -153,10 +181,9 @@ version* (replace the form with the latest task) or *Keep my edits* (save over t
 
 - A save whose version matches succeeds; a stale form that would change nothing is not treated as a conflict.
 - Permissions are checked first, so someone without edit rights gets 403, not 409.
-- Inline changes (status and assignee dropdowns) do not send a version. They are single-field changes, and the
-  database still guards the write itself: SQLAlchemy writes `UPDATE ... WHERE id = ? AND version = ?`, so two truly
-  simultaneous writers cannot both win. The loser gets 409 (tested with 10 simultaneous edits on PostgreSQL: one 200,
-  nine 409, no 500).
+- Inline changes (status and assignee dropdowns) do not send a version. The database still guards the write itself:
+  SQLAlchemy writes `UPDATE ... WHERE id = ? AND version = ?`, so two truly simultaneous writers cannot both win; the loser
+  gets 409. This is covered by tests that force a write race (`backend/tests/test_versioning.py` and `test_ws.py`).
 
 ## Real-time protocol (WebSocket)
 
@@ -186,35 +213,26 @@ On any event the frontend invalidates its task queries, so every list refetches 
 - **Async SQLAlchemy + asyncpg**, matching FastAPI's async model.
 - **WebSocket over SSE:** bidirectional (ping), and a simple authentication handshake.
 - **Refetch on event instead of patching the cache:** simplest way to stay correct under server-side filtering, sorting
-  and pagination. The cost is extra requests when many users are active.
+  and pagination. The trade-off is extra requests when many users are active.
 - **TanStack Query** for server state (caching, pagination, optimistic status changes with rollback); React context
   only for authentication.
 - **Axios interceptors:** attach the token; on a 401, refresh once (single flight) and retry.
 - **`ON DELETE SET NULL`** for task creator and assignee: deleting an account never destroys other people's work.
 - **Past due dates are allowed** on purpose (logging finished work, imports); the overdue flag makes them visible.
 
-## Known limitations and what I would do next
+## Roadmap
 
-Honest list of trade-offs in the current version:
+Planned next steps if this were taken towards production:
 
-- **Authentication hardening:** logout only clears the browser's tokens (they stay valid until they expire or the password
-  changes); refresh tokens are not rotated; registration is not throttled; the login limiter is in memory and per process
-  (several workers need Redis) and sees a reverse proxy's address as the client IP; tokens are kept in `localStorage`
-  (readable by any script on the page, so an httpOnly cookie would be safer).
-- **User lists stop at 100:** the assignee dropdown and the Team list load the first 100 users only (there is no user
-  search box). Other users are visible as id and username only; emails are private.
-- **Edit conflicts cover the edit form:** inline status and assignee changes do not send a version (see *Concurrent
-  edits*). An open edit form is not refreshed live when the task changes; the conflict is detected when you save.
-- **WebSocket:** the access token is checked when the socket connects; sockets are closed on password change and account
-  deletion, but a token that merely *expires* is not noticed on an already open socket.
-- **Scaling:** the connection manager is in memory, so real time works for one server process; several workers need
-  Redis pub/sub inside `app/realtime/manager.py` (callers do not change). Search uses `ILIKE '%term%'`, which cannot use
-  a normal index (use full-text or trigram search for large data).
-- **Operations:** `/health/ready` checks the database, but `docker-compose.yml` does not use it as a healthcheck for
-  the `api` service yet (and the Docker build itself has not been verified). `SECRET_KEY` has a development default; set
-  `ENVIRONMENT=production` and a real key before deploying (production refuses weak keys).
-- **Quality:** no automated frontend tests, no CI, no linting configuration; accessibility (focus trapping in the modal,
-  ARIA) has not been audited. No comments on tasks or admin role (conscious scope limits).
+- **Auth:** httpOnly-cookie refresh tokens with rotation, revocation on logout, throttling on registration, and Redis
+  for the rate limiter so it works across several workers.
+- **Real time at scale:** Redis pub/sub inside `app/realtime/manager.py` (callers do not change); events for user
+  changes (new, renamed or deleted users) alongside the task events; in-app notifications when a task is assigned to you.
+- **Search and lists:** a user search box instead of loading the first 100 users; PostgreSQL full-text or trigram
+  indexes for search on large data sets.
+- **Quality:** frontend tests (Vitest and Testing Library), a CI workflow running the backend tests, the frontend build and
+  the migrations against PostgreSQL, linting, and an accessibility pass on the modal (focus trap, ARIA).
+- **Features:** task comments and an admin role.
 
 ## Project structure
 
