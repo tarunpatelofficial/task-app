@@ -12,7 +12,11 @@ export const fetchMe = async () => (await api.get<User>("/users/me")).data;
 // Other users are public as id + username only (no emails). Limit: the first 100 users.
 export const fetchUsers = async () => (await api.get<UserBrief[]>("/users", { params: { limit: 100 } })).data;
 
-export const updateUser = async (id: number, body: Partial<{ email: string; username: string; password: string }>) =>
+// `current_password` is required by the server whenever `password` is sent.
+export const updateUser = async (
+  id: number,
+  body: Partial<{ email: string; username: string; password: string; current_password: string }>,
+) =>
   (await api.patch<User>(`/users/${id}`, body)).data;
 
 export const deleteUser = async (id: number) => {

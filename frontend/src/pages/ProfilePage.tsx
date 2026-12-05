@@ -9,39 +9,65 @@ import { useAuth } from "../auth/AuthContext";
 import { useUsers } from "../hooks/useTasks";
 import { PASSWORD_HINT, passwordSchema } from "../validation";
 
-const schema = z.object({
-  email: z.string().email("Enter a valid email"),
-  username: z
-    .string()
-    .min(3, "At least 3 characters")
-    .max(50)
-    .regex(/^[A-Za-z0-9_.-]+$/, "Letters, numbers, . _ - only"),
-  // empty = keep the current password; otherwise it must satisfy the password rules
-  password: z.string().superRefine((p, ctx) => {
-    if (p === "") return;
-    const result = passwordSchema.safeParse(p);
-    if (!result.success) ctx.addIssue({ code: "custom", message: result.error.issues[0].message });
-  }),
-});
+const schema = z
+  .object({
+    email: z.string().email("Enter a valid email"),
+    username: z
+      .string()
+      .min(3, "At least 3 characters")
+      .max(50)
+      .regex(/^[A-Za-z0-9_.-]+$/, "Letters, numbers, . _ - only"),
+    // empty = keep the current password; otherwise it must satisfy the password rules
+    password: z.string().superRefine((p, ctx) => {
+      if (p === "") return;
+      const result = passwordSchema.safeParse(p);
+      if (!result.success) ctx.addIssue({ code: "custom", message: result.error.issues[0].message });
+    }),
+    // only shown (and only required) while a new password is being typed
+    currentPassword: z.string(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.password !== "" && v.currentPassword === "") {
+      ctx.addIssue({ code: "custom", path: ["currentPassword"], message: "Enter your current password to set a new one" });
+    }
+  });
 type Values = z.infer<typeof schema>;
 
 export default function ProfilePage() {
-  const { user, setUser, logout } = useAuth();
+  const { user, setUser, login, logout } = useAuth();
   const { data: users = [] } = useUsers();
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
 
-  const { register, handleSubmit, reset, formState: { errors } } = useForm<Values>({
+  const { register, handleSubmit, reset, watch, formState: { errors } } = useForm<Values>({
     resolver: zodResolver(schema),
-    defaultValues: { email: user?.email, username: user?.username, password: "" },
+    defaultValues: { email: user?.email, username: user?.username, password: "", currentPassword: "" },
   });
+  const typingNewPassword = watch("password") !== "";
 
   const save = useMutation({
-    mutationFn: (v: Values) =>
-      updateUser(user!.id, { email: v.email, username: v.username, ...(v.password ? { password: v.password } : {}) }),
-    onSuccess: (u) => {
+    mutationFn: async (v: Values) => {
+      const changingPassword = v.password !== "";
+      const u = await updateUser(user!.id, {
+        email: v.email,
+        username: v.username,
+        ...(changingPassword ? { password: v.password, current_password: v.currentPassword } : {}),
+      });
+      if (changingPassword) {
+        // The server has just revoked every token issued before this change, including ours.
+        // Sign in again with the new password so this session carries on without interruption.
+        try {
+          await login(u.username, v.password);
+        } catch (e) {
+          logout(); // the password did change, but we cannot continue the session: back to the login page
+          throw e;
+        }
+      }
+      return { u, changingPassword };
+    },
+    onSuccess: ({ u, changingPassword }) => {
       setUser(u);
-      reset({ email: u.email, username: u.username, password: "" });
-      setSaved(true);
+      reset({ email: u.email, username: u.username, password: "", currentPassword: "" });
+      setSaved(changingPassword ? "Saved. Your password was changed and your other sessions were signed out." : "Saved.");
     },
   });
 
@@ -52,7 +78,7 @@ export default function ProfilePage() {
   return (
     <>
       <h1>Account</h1>
-      <form className="panel" onSubmit={handleSubmit((v) => { setSaved(false); save.mutate(v); })} noValidate>
+      <form className="panel" onSubmit={handleSubmit((v) => { setSaved(null); save.mutate(v); })} noValidate>
         <label>
           Email
           <input type="email" {...register("email")} />
@@ -69,8 +95,15 @@ export default function ProfilePage() {
           <span className="hint">{PASSWORD_HINT}</span>
           {errors.password && <span className="error">{errors.password.message}</span>}
         </label>
+        {typingNewPassword && (
+          <label>
+            Current password <span className="muted">(needed to set a new password)</span>
+            <input type="password" autoComplete="current-password" {...register("currentPassword")} />
+            {errors.currentPassword && <span className="error">{errors.currentPassword.message}</span>}
+          </label>
+        )}
         {save.error && <p className="error">{apiError(save.error)}</p>}
-        {saved && <p className="ok">Saved.</p>}
+        {saved && <p className="ok">{saved}</p>}
         <button className="btn" disabled={save.isPending}>Save changes</button>
       </form>
 
