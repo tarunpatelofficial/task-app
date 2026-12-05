@@ -20,17 +20,19 @@ async def _authenticate(ws: WebSocket) -> int | None:
         msg = await asyncio.wait_for(ws.receive_json(), timeout=AUTH_TIMEOUT_SECONDS)
         if msg.get("type") != "auth":
             return None
-        user_id = decode_token(msg.get("token", ""), "access")
+        claims = decode_token(msg.get("token", ""), "access")
     except WebSocketDisconnect:
         raise
     except Exception:  # timeout, bad JSON, wrong shape
         return None
-    if user_id is None:
+    if claims is None:
         return None
     # short-lived session: don't hold a pool connection for the life of the socket
     async with SessionLocal() as db:
-        user = await UserRepository(db).get(user_id)
-    return user.id if user and user.is_active else None
+        user = await UserRepository(db).get(claims.user_id)
+    if not user or not user.is_active or user.token_version != claims.token_version:
+        return None
+    return user.id
 
 
 @router.websocket("/ws")

@@ -118,3 +118,119 @@ async def test_manager_drops_dead_connections_and_never_raises():
     m.add(dead, 2)
     await m.broadcast({"type": "x"})
     assert good.sent == ['{"type": "x"}'] and m.count == 1
+
+
+# ---------------------------------------------------------------- Package B: sockets die with the session
+def user_id(c, headers):
+    return c.get(f"{API}/users/me", headers=headers).json()["id"]
+
+
+def assert_closed_by_server(sock):
+    """The server closed this socket with 4401. The ping makes a regression fail fast: a socket that is still
+    open answers with a pong, where waiting for a close that never comes would hang the test forever."""
+    sock.send_json({"type": "ping"})
+    with pytest.raises(WebSocketDisconnect) as exc:
+        sock.receive_json()
+    assert exc.value.code == 4401  # the client treats this as "re-authenticate" and reconnects
+
+
+def open_socket(c, token):
+    ws = c.websocket_connect(f"{API}/ws")
+    sock = ws.__enter__()
+    sock.send_json({"type": "auth", "token": token})
+    return ws, sock
+
+
+def test_password_change_closes_that_users_socket_but_not_others(sync_client):
+    a_tokens, a_h = make_user(sync_client, "alice")
+    b_tokens, _ = make_user(sync_client, "bob")
+    a_ws, a_sock = open_socket(sync_client, a_tokens["access_token"])
+    b_ws, b_sock = open_socket(sync_client, b_tokens["access_token"])
+    try:
+        assert a_sock.receive_json()["type"] == "auth.ok" and b_sock.receive_json()["type"] == "auth.ok"
+
+        r = sync_client.patch(
+            f"{API}/users/{user_id(sync_client, a_h)}",
+            json={"password": "Better-pass9", "current_password": "Supersecret1!"},
+            headers=a_h,
+        )
+        assert r.status_code == 200
+
+        assert_closed_by_server(a_sock)
+        b_sock.send_json({"type": "ping"})
+        assert b_sock.receive_json() == {"type": "pong"}  # bob is untouched
+    finally:
+        a_ws.__exit__(None, None, None)
+        b_ws.__exit__(None, None, None)
+
+
+def test_old_token_cannot_open_a_socket_after_a_password_change(sync_client):
+    old_tokens, old_h = make_user(sync_client, "alice")
+    sync_client.patch(
+        f"{API}/users/{user_id(sync_client, old_h)}",
+        json={"password": "Better-pass9", "current_password": "Supersecret1!"},
+        headers=old_h,
+    )
+    with sync_client.websocket_connect(f"{API}/ws") as ws:
+        ws.send_json({"type": "auth", "token": old_tokens["access_token"]})
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 4401
+
+    new_tokens = sync_client.post(f"{API}/auth/login", data={"username": "alice", "password": "Better-pass9"}).json()
+    with sync_client.websocket_connect(f"{API}/ws") as ws:
+        ws.send_json({"type": "auth", "token": new_tokens["access_token"]})
+        assert ws.receive_json()["type"] == "auth.ok"
+
+
+def test_account_deletion_closes_the_users_socket(sync_client):
+    a_tokens, a_h = make_user(sync_client, "alice")
+    b_tokens, b_h = make_user(sync_client, "bob")
+    a_ws, a_sock = open_socket(sync_client, a_tokens["access_token"])
+    b_ws, b_sock = open_socket(sync_client, b_tokens["access_token"])
+    try:
+        assert a_sock.receive_json()["type"] == "auth.ok" and b_sock.receive_json()["type"] == "auth.ok"
+        assert sync_client.delete(f"{API}/users/{user_id(sync_client, a_h)}", headers=a_h).status_code == 204
+
+        assert_closed_by_server(a_sock)
+
+        # and the deleted user receives nothing any more: bob's own task event still reaches bob
+        sync_client.post(f"{API}/tasks", json={"title": "after"}, headers=b_h)
+        assert b_sock.receive_json()["type"] == "task.created"
+    finally:
+        a_ws.__exit__(None, None, None)
+        b_ws.__exit__(None, None, None)
+
+
+def test_changing_only_the_email_keeps_the_socket_open(sync_client):
+    tokens, h = make_user(sync_client, "alice")
+    ws, sock = open_socket(sync_client, tokens["access_token"])
+    try:
+        assert sock.receive_json()["type"] == "auth.ok"
+        sync_client.patch(f"{API}/users/{user_id(sync_client, h)}", json={"email": "new@example.com"}, headers=h)
+        sock.send_json({"type": "ping"})
+        assert sock.receive_json() == {"type": "pong"}
+    finally:
+        ws.__exit__(None, None, None)
+
+
+async def test_manager_disconnect_user_closes_only_that_users_sockets():
+    class Sock:
+        def __init__(self, fail=False):
+            self.closed_with, self.fail = None, fail
+
+        async def close(self, code):
+            if self.fail:
+                raise RuntimeError("already closed")
+            self.closed_with = code
+
+    m = ConnectionManager()
+    mine1, mine2, broken, other = Sock(), Sock(), Sock(fail=True), Sock()
+    m.add(mine1, 1)
+    m.add(mine2, 1)
+    m.add(broken, 1)
+    m.add(other, 2)
+    assert await m.disconnect_user(1) == 3  # a socket that fails to close does not stop the others
+    assert mine1.closed_with == 4401 and mine2.closed_with == 4401 and other.closed_with is None
+    assert m.count == 1
+    assert await m.disconnect_user(99) == 0

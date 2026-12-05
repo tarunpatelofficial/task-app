@@ -1,12 +1,22 @@
+import pytest
 import pytest_asyncio
 from sqlalchemy import event
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+from app.core import rate_limit
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limiters():
+    """The limiters live in memory for the whole process; start every test with empty ones."""
+    rate_limit.login_limiter.clear()
+    rate_limit.password_change_limiter.clear()
+    yield
 
 
 @pytest_asyncio.fixture

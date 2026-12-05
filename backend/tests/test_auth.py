@@ -93,9 +93,14 @@ async def test_password_rules_on_register(client):
 async def test_password_rules_on_change(client):
     tokens = await register_and_login(client)
     uid = (await client.get("/api/v1/users/me", headers=auth(tokens))).json()["id"]
-    r = await client.patch(f"/api/v1/users/{uid}", json={"password": "weakpassword"}, headers=auth(tokens))
+    cur = USER["password"]
+    r = await client.patch(
+        f"/api/v1/users/{uid}", json={"password": "weakpassword", "current_password": cur}, headers=auth(tokens)
+    )
     assert r.status_code == 422
-    r = await client.patch(f"/api/v1/users/{uid}", json={"password": "Better-pass9"}, headers=auth(tokens))
+    r = await client.patch(
+        f"/api/v1/users/{uid}", json={"password": "Better-pass9", "current_password": cur}, headers=auth(tokens)
+    )
     assert r.status_code == 200
     r = await client.post("/api/v1/auth/login", data={"username": "alice", "password": "Better-pass9"})
     assert r.status_code == 200

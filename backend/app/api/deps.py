@@ -19,8 +19,10 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 
 
-def get_user_service(db: DbSession) -> UserService:
-    return UserService(UserRepository(db))
+def get_user_service(
+    db: DbSession, events: Annotated[ConnectionManager, Depends(get_manager)]
+) -> UserService:
+    return UserService(UserRepository(db), events)
 
 
 def get_auth_service(db: DbSession) -> AuthService:
@@ -36,9 +38,9 @@ def get_task_service(
 async def get_current_user(
     token: Annotated[str, Depends(oauth2_scheme)], db: DbSession
 ) -> User:
-    user_id = decode_token(token, "access")
-    user = await UserRepository(db).get(user_id) if user_id else None
-    if not user or not user.is_active:
+    claims = decode_token(token, "access")
+    user = await UserRepository(db).get(claims.user_id) if claims else None
+    if not user or not user.is_active or user.token_version != claims.token_version:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "Invalid or expired token",

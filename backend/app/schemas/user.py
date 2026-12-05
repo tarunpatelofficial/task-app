@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 PASSWORD_RULES = (
     "Password must have at least 8 characters, including one uppercase letter, "
@@ -37,11 +37,19 @@ class UserUpdate(BaseModel):
     email: EmailStr | None = None
     username: str | None = Field(default=None, min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_.-]+$")
     password: str | None = Field(default=None, min_length=8, max_length=128)
+    # required whenever `password` is sent; ignored otherwise
+    current_password: str | None = Field(default=None, max_length=128)
 
     @field_validator("password")
     @classmethod
     def _strong_password(cls, v: str | None) -> str | None:
         return None if v is None else validate_password_strength(v)
+
+    @model_validator(mode="after")
+    def _current_password_needed(self) -> "UserUpdate":
+        if self.password and not self.current_password:
+            raise ValueError("Current password is required to set a new password")
+        return self
 
 
 class UserPublic(BaseModel):

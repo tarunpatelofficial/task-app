@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.api.deps import AuthSvc, UserSvc
@@ -16,8 +16,10 @@ async def register(data: UserCreate, svc: UserSvc):
 
 
 @router.post("/login", response_model=Token)
-async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], svc: AuthSvc):
-    return await svc.login(form.username, form.password)
+async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], svc: AuthSvc, request: Request):
+    # X-Forwarded-For is deliberately not trusted: anyone could forge it to dodge the limit
+    ip = request.client.host if request.client else "unknown"
+    return await svc.login(form.username, form.password, ip)
 
 
 @router.post("/refresh", response_model=Token)

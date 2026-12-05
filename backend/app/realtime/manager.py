@@ -24,6 +24,18 @@ class ConnectionManager:
     def remove(self, ws: WebSocket) -> None:
         self._conns.pop(ws, None)
 
+    async def disconnect_user(self, user_id: int) -> int:
+        """Close every socket of one user (code 4401: the client re-authenticates or logs out).
+        Returns how many sockets were targeted; one that fails to close does not stop the others."""
+        mine = [ws for ws, uid in self._conns.items() if uid == user_id]
+        for ws in mine:
+            self.remove(ws)
+            try:
+                await ws.close(4401)
+            except Exception:  # already closed
+                pass
+        return len(mine)
+
     @property
     def count(self) -> int:
         return len(self._conns)
